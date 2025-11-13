@@ -1,0 +1,64 @@
+rom pymongo import MongoClient
+from pymongo.errors import BulkWriteError
+from datetime import datetime, timedelta
+import json
+import os
+
+# Подключение к MongoDB
+client = MongoClient("mongodb://localhost:27017/")
+db = client["my_database"]
+events = db["user_events"]
+archived = db["archived_users"]
+
+today = datetime.now()
+reg_limit = today - timedelta(days=30)
+act_limit = today - timedelta(days=14)
+
+# Находим пользователей
+pipeline = [
+    {
+        "$group": {
+            "_id": "$user_id",
+            "last_event": {"$max": "$event_time"},
+            "email": {"$first": "$user_info.email"},
+            "registration_date": {"$first": "$user_info.registration_date"}
+        }
+    },
+    {
+        "$match": {
+            "registration_date": {"$lt": reg_limit},
+            "last_event": {"$lt": act_limit}
+        }
+    }
+]
+
+users_to_archive = list(events.aggregate(pipeline))
+
+# Перемещение в коллекцию archived_users
+if users_to_archive:
+    for user in users_to_archive:
+        user["archived_at"] = today
+
+    try:
+        archived.insert_many(users_to_archive, ordered=False)
+    except BulkWriteError:
+        print("Некоторые пользователи уже были в архиве.")
+
+# Отчет
+report_data = {
+    "date": today.strftime("%Y-%m-%d %H:%M:%S"),
+    "archived_users_count": len(users_to_archive),
+    "archived_user_ids": [user["_id"] for user in users_to_archive]
+}
+
+# Сохранение в JSON 
+reports_dir = "reports"
+os.makedirs(reports_dir, exist_ok=True)
+
+report_path = os.path.join(reports_dir, f"archive_report_{today.date()}.json")
+
+with open(report_path, "w") as f:
+    json.dump(report_data, f, indent=4)
+
+print(f"Архивация завершена. Архивировано пользователей: {len(users_to_archive)}")
+print(f"Отчёт сохранён: {report_path}")
